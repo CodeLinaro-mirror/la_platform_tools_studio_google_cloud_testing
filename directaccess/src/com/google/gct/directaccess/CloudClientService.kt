@@ -19,6 +19,7 @@ import com.android.tools.idea.flags.StudioFlags
 import com.google.gct.login2.LoginFeature
 import com.google.services.firebase.FirebaseLoginFeature
 import com.google.services.firebase.directaccess.client.CloudClient
+import com.google.services.firebase.directaccess.client.api.CatalogDevice
 import com.intellij.openapi.application.ApplicationInfo
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
@@ -62,6 +63,30 @@ class CloudClientService(scope: CoroutineScope) {
           catalogBuildNumber == null || catalogBuildNumber <= ApplicationInfo.getInstance().build
         }
       }
+
+  /**
+   * Returns devices available for streaming from the Device Run catalog, filtered based on Studio version.
+   *
+   * Returns an empty list if [cloudProject] is null or blank, since `CatalogService.ListDevices` requires a parent project.
+   */
+  fun getAvailableDeviceRunCatalogDevices(endpoint: String, cloudProject: String?): List<CatalogDevice> {
+    if (cloudProject.isNullOrBlank()) return emptyList()
+    return client
+      .getAvailableDeviceRunCatalogDevices(cloudProject = cloudProject, endpoint = endpoint)
+      .filter { device ->
+        val isOemLab = !device.labInfo?.displayName.isNullOrBlank()
+        (StudioFlags.SHOW_OEM_LAB_DEVICES.get() || !isOemLab) &&
+          (device.accessDeniedReasons.isEmpty() ||
+            // Right now the only supported reason is that the 2p lab eula isn't accepted.
+            // Filter out devices with any other denied reason.
+            device.accessDeniedReasons.singleOrNull() == CatalogDevice.AccessDeniedReason.EULA_NOT_ACCEPTED)
+      }
+      .filter { device ->
+        device.deviceStreamingSupport?.minimumAndroidStudioVersion?.let(BuildNumber::fromStringOrNull).let { catalogBuildNumber ->
+          catalogBuildNumber == null || catalogBuildNumber <= ApplicationInfo.getInstance().build
+        }
+      }
+  }
 
   companion object {
     fun instance() = service<CloudClientService>()

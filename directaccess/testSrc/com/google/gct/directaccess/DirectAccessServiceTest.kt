@@ -16,8 +16,12 @@
 package com.google.gct.directaccess
 
 import com.android.adblib.testingutils.CoroutineTestUtils.runBlockingWithTimeout
+import com.android.sdklib.deviceprovisioner.DeviceType
+import com.android.tools.idea.adddevicedialog.FormFactors
 import com.android.tools.idea.testing.disposable
 import com.google.common.truth.Truth.assertThat
+import com.google.gct.directaccess.provisioner.DeviceInfo
+import com.google.gct.directaccess.provisioner.DeviceSelection
 import com.google.gct.login2.LoginFeature
 import com.google.gct.login2.LoginUsersRule
 import com.google.services.firebase.FirebaseLoginFeature
@@ -76,5 +80,53 @@ class DirectAccessServiceTest {
     verifyNoInteractions(mockAppService)
     assertThat(service.cloudProjectManager.value).isNull()
     assertThat(service.deviceSelectionListFlow.value).isEmpty()
+  }
+
+  @Test
+  fun maybeApplyDefaultDevicesLatchesOnlyWhenSelectedOrDefaultPresent() {
+    val persistentState = DirectAccessPersistentStateComponent(projectRule.project)
+    projectRule.project.replaceService(DirectAccessPersistentStateComponent::class.java, persistentState, projectRule.disposable)
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    serviceScopes.add(scope)
+    val service = DirectAccessService(projectRule.project, scope)
+    Disposer.register(projectRule.disposable, service)
+
+    val nonDefault =
+      DeviceInfo(
+        id = "shiba",
+        brand = "Google",
+        name = "Pixel 8",
+        labId = "google",
+        manufacturer = "Google",
+        codename = "shiba",
+        api = 34,
+        type = DeviceType.HANDHELD,
+        formFactor = FormFactors.PHONE,
+        screenX = 1080,
+        screenY = 2400,
+        screenDensity = 420,
+        deviceAvailabilityEstimateSeconds = null,
+        isDefault = false,
+      )
+    service.deviceSelectionListFlow.value = listOf(DeviceSelection(isSelected = false, deviceInfo = nonDefault))
+    service.maybeApplyDefaultDevices()
+
+    assertThat(persistentState.state.defaultDeviceApplied).isFalse()
+    assertThat(service.deviceSelectionListFlow.value.single().isSelected).isFalse()
+
+    val defaultDevice = nonDefault.copy(id = "husky", name = "Pixel 8 Pro", codename = "husky", isDefault = true)
+    service.deviceSelectionListFlow.value =
+      listOf(DeviceSelection(isSelected = false, deviceInfo = nonDefault), DeviceSelection(isSelected = false, deviceInfo = defaultDevice))
+    service.maybeApplyDefaultDevices()
+
+    assertThat(persistentState.state.defaultDeviceApplied).isTrue()
+    assertThat(service.deviceSelectionListFlow.value.map { it.isSelected }).containsExactly(false, true).inOrder()
+
+    persistentState.state.defaultDeviceApplied = false
+    service.deviceSelectionListFlow.value = listOf(DeviceSelection(isSelected = true, deviceInfo = nonDefault))
+    service.maybeApplyDefaultDevices()
+
+    assertThat(persistentState.state.defaultDeviceApplied).isTrue()
+    assertThat(service.deviceSelectionListFlow.value.single().isSelected).isTrue()
   }
 }

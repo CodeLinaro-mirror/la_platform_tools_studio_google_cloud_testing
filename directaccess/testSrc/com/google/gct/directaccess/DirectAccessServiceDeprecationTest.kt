@@ -37,7 +37,9 @@ import com.google.common.truth.Truth.assertThat
 import com.google.gct.directaccess.provisioner.DirectAccessDeviceProvisionerPlugin
 import com.google.gct.directaccess.ui.actions.SelectProjectAction
 import com.google.services.firebase.directaccess.client.api.AndroidModel
+import com.google.services.firebase.directaccess.client.api.CatalogDevice
 import com.google.services.firebase.directaccess.client.api.PerAndroidVersionInfo
+import com.google.services.firebase.directaccess.client.api.ScreenMetrics
 import com.google.wireless.android.sdk.stats.DevServiceDeprecationInfo
 import com.google.wireless.android.sdk.stats.DirectAccessUsageEvent.DirectAccessUsageEventType
 import com.intellij.icons.AllIcons
@@ -133,6 +135,20 @@ class DirectAccessServiceDeprecationTest {
     doReturn(listOf(model to PerAndroidVersionInfo().apply { versionId = "35" }))
       .whenever(mockCloudClientService)
       .getAvailableDevices(any(), any())
+    doReturn(
+        listOf(
+          CatalogDevice(
+            name = "projects/p/locations/global/devices/id-35",
+            displayName = "name",
+            manufacturer = "manufacturer",
+            modelCode = "codename",
+            osVersion = "35",
+            primaryScreen = ScreenMetrics(densityDpi = 1000, widthPx = 100, heightPx = 100),
+          )
+        )
+      )
+      .whenever(mockCloudClientService)
+      .getAvailableDeviceRunCatalogDevices(any(), any())
     ApplicationManager.getApplication().replaceService(CloudClientService::class.java, mockCloudClientService, projectRule.disposable)
 
     ApplicationManager.getApplication()

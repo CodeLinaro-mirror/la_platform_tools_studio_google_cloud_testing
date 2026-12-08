@@ -19,6 +19,8 @@ import com.android.sdklib.deviceprovisioner.DeviceType
 import com.android.tools.idea.adddevicedialog.FormFactors
 import com.google.gct.directaccess.CloudClientService
 import com.google.services.firebase.directaccess.client.api.AndroidModel
+import com.google.services.firebase.directaccess.client.api.CatalogDevice
+import com.google.services.firebase.directaccess.client.api.CatalogLifecycle
 import com.google.services.firebase.directaccess.client.api.LabInfo
 import com.google.services.firebase.directaccess.client.api.PerAndroidVersionInfo
 import com.intellij.openapi.components.service
@@ -35,6 +37,87 @@ object CatalogClient {
     service<CloudClientService>().getAvailableDevices(endpoint, cloudProject).mapNotNull { (model, perVersionInfo) ->
       model.createDeviceInfo(perVersionInfo)
     }
+
+  /** Returns devices available for streaming from the Device Run catalog, filtered based on Studio version. */
+  fun getDeviceRunCatalog(endpoint: String, cloudProject: String?): List<DeviceInfo> =
+    service<CloudClientService>().getAvailableDeviceRunCatalogDevices(endpoint, cloudProject).mapNotNull { device ->
+      device.createDeviceInfo()
+    }
+
+  private fun CatalogDevice.createDeviceInfo(): DeviceInfo? {
+    fun <T> requireField(fieldName: String, value: T?): T? {
+      return value
+        ?: run {
+          logger.warn("$fieldName is null for $this")
+          return null
+        }
+    }
+
+    val name = requireField("displayName", displayName?.nullize(true)) ?: return null
+    val manufacturer = requireField("manufacturer", manufacturer?.nullize(true)) ?: return null
+    val codename = requireField("modelCode", modelCode?.nullize(true)) ?: return null
+    val screenX = requireField("primaryScreen.widthPx", primaryScreen?.widthPx) ?: return null
+    val screenY = requireField("primaryScreen.heightPx", primaryScreen?.heightPx) ?: return null
+    val screenDensity = requireField("primaryScreen.densityDpi", primaryScreen?.densityDpi) ?: return null
+    val versionId =
+      osVersion?.toIntOrNull()
+        ?: run {
+          logger.warn("osVersion is null or invalid for $this")
+          return null
+        }
+
+    val type =
+      when (formFactor) {
+        // TODO(b/258705520) Move TABLET to a separate branch when DeviceType supports tablets
+        CatalogDevice.FormFactor.PHONE,
+        CatalogDevice.FormFactor.TABLET -> DeviceType.HANDHELD
+        CatalogDevice.FormFactor.WEARABLE -> DeviceType.WEAR
+        CatalogDevice.FormFactor.TV -> DeviceType.TV
+        CatalogDevice.FormFactor.FORM_FACTOR_UNSPECIFIED -> DeviceType.HANDHELD
+      }
+    val provisionerFormFactor =
+      when (formFactor) {
+        CatalogDevice.FormFactor.PHONE -> FormFactors.PHONE
+        CatalogDevice.FormFactor.TABLET -> FormFactors.TABLET
+        CatalogDevice.FormFactor.WEARABLE -> FormFactors.WEAR
+        CatalogDevice.FormFactor.TV -> FormFactors.TV
+        CatalogDevice.FormFactor.FORM_FACTOR_UNSPECIFIED -> FormFactors.PHONE
+      }
+    val tags = buildList {
+      when (lifecycle?.state) {
+        CatalogLifecycle.State.PREVIEW -> add("preview=$versionId")
+        CatalogLifecycle.State.DEPRECATED -> add("deprecated=$versionId")
+        CatalogLifecycle.State.ACTIVE,
+        CatalogLifecycle.State.STATE_UNSPECIFIED,
+        null -> Unit
+      }
+    }
+    return DeviceInfo(
+      // Keep id = codename so DeviceInfo.key stays "$codename/$api" for persisted selections and session matching
+      // until reservation creation/matching migrates to DeviceSpec.device_id.
+      id = codename,
+      brand = manufacturer,
+      name = if (name.startsWith("$manufacturer ", true)) name.substring(manufacturer.length + 1) else name,
+      labId =
+        labInfo?.displayName.getFormattedLabId().also {
+          // We pre-populate here for the following usages
+          OemLabsAssetsRegistry.getInstance().getAssetById(it)
+        },
+      manufacturer = manufacturer,
+      codename = codename,
+      api = versionId,
+      type = type,
+      formFactor = provisionerFormFactor,
+      screenX = screenX,
+      screenY = screenY,
+      screenDensity = screenDensity,
+      deviceAvailabilityEstimateSeconds = null,
+      isDefault = false,
+      isInCatalog = true,
+      accessStatus = accessDeniedReasons.map { it.name },
+      tags = tags,
+    )
+  }
 
   private fun AndroidModel.createDeviceInfo(perVersionInfo: PerAndroidVersionInfo): DeviceInfo? {
     fun <T> getOrLog(field: KMutableProperty0<T?>): T? {
@@ -111,8 +194,10 @@ object CatalogClient {
     )
   }
 
-  private fun LabInfo?.getFormattedLabId(): String {
-    return (this?.name?.nullize(true) ?: "Google") // Fallback here means google owned labs (i.e. Direct Access).
+  private fun LabInfo?.getFormattedLabId(): String = this?.name.getFormattedLabId()
+
+  private fun String?.getFormattedLabId(): String {
+    return (this?.nullize(true) ?: "Google") // Fallback here means google owned labs (i.e. Direct Access).
       .lowercase()
       .replace(Regex("[ -]"), "_")
   }

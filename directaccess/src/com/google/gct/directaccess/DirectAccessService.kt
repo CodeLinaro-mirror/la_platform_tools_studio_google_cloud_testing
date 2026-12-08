@@ -89,11 +89,15 @@ class DirectAccessService(val project: Project, val scope: CoroutineScope) : Dis
     if (project.isDefault) return
     val state = project.service<DirectAccessPersistentStateComponent>().state
     if (state.defaultDeviceApplied) return
-    state.defaultDeviceApplied = true
 
+    var shouldMarkApplied = false
     deviceSelectionListFlow.update { deviceSelections ->
+      shouldMarkApplied = deviceSelections.any { it.isSelected || it.deviceInfo.isDefault }
       if (deviceSelections.any { it.isSelected }) return@update deviceSelections
       deviceSelections.map { if (it.deviceInfo.isDefault && !it.isSelected) it.copy(isSelected = true) else it }
+    }
+    if (shouldMarkApplied) {
+      state.defaultDeviceApplied = true
     }
   }
 

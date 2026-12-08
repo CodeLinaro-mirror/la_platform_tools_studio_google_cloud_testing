@@ -60,7 +60,11 @@ class DirectAccessServiceSetup {
   fun getAccessibleDeviceInfoList(cloudProject: String?): List<DeviceInfo> =
     if (service<DirectAccessDeprecationState>().isServiceEnabledFlow.value) {
       try {
-        CatalogClient.getAvailableDevices("https://${StudioFlags.DIRECT_ACCESS_ENDPOINT.get()}/", cloudProject)
+        if (StudioFlags.DIRECT_ACCESS_MIGRATE_TO_DDP.get()) {
+          CatalogClient.getDeviceRunCatalog("https://${StudioFlags.DEVICE_RUN_ENDPOINT.get()}/", cloudProject)
+        } else {
+          CatalogClient.getAvailableDevices("https://${StudioFlags.DIRECT_ACCESS_ENDPOINT.get()}/", cloudProject)
+        }
       } catch (e: Exception) {
         thisLogger().warn(e)
         listOf()
