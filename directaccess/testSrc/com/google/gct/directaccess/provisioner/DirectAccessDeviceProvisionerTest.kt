@@ -49,8 +49,11 @@ import com.android.tools.idea.testing.ui.createFakeToolWindow
 import com.google.cloud.devicestreaming.v1.DeviceSession as Reservation
 import com.google.common.truth.Truth.assertThat
 import com.google.common.util.concurrent.MoreExecutors
+import com.google.gct.directaccess.ADMIN_PERMISSIONS_SET
 import com.google.gct.directaccess.CloudClientService
 import com.google.gct.directaccess.CloudProjectEntry
+import com.google.gct.directaccess.DDP_FULL_PERMISSIONS_SET
+import com.google.gct.directaccess.DEVICE_RUN_DEVICES_LIST
 import com.google.gct.directaccess.DirectAccessCloudProjectManager
 import com.google.gct.directaccess.DirectAccessPermissionStatus
 import com.google.gct.directaccess.DirectAccessService
@@ -147,11 +150,14 @@ import org.junit.Test
 import org.junit.rules.ExternalResource
 import org.junit.rules.RuleChain
 import org.mockito.kotlin.any
+import org.mockito.kotlin.atLeastOnce
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 
@@ -1788,21 +1794,92 @@ class DirectAccessDeviceProvisionerTest {
   @Test
   fun testDirectAccessCloudProjectManagerRawPermissionFlowFallback() = runBlockingWithTimeout {
     val mockClientService = mock<CloudClientService>()
+    ApplicationManager.getApplication().replaceService(CloudClientService::class.java, mockClientService, projectRule.disposable)
+    val cloudProject = CloudProjectEntry("user", "project")
+
+    StudioFlags.DIRECT_ACCESS_MIGRATE_TO_DDP.overrideForTest(false, projectRule.disposable)
+    val legacyClient = mock<CloudClient>()
+    whenever(mockClientService.client).thenReturn(legacyClient)
+    whenever(legacyClient.isDeviceStreamingServiceEnabled(any(), any())).thenReturn(false)
+    whenever(legacyClient.testIamPermissions(any(), any(), any())).thenThrow(RuntimeException("API error"))
+    val legacyManager = DirectAccessCloudProjectManager(cloudProject, scope)
+    assertThat(legacyManager.isDefaultApiEnabled).isFalse()
+    val legacyFallback = legacyManager.rawPermissionFlow.value
+    assertThat(legacyFallback).isInstanceOf(DirectAccessPermissionStatus.Unknown::class.java)
+    assertThat(legacyFallback.missingPermissions).isEqualTo(FULL_PERMISSIONS_SET)
+
+    val defaultApiClient = mock<CloudClient>()
+    whenever(mockClientService.client).thenReturn(defaultApiClient)
+    whenever(defaultApiClient.isDeviceStreamingServiceEnabled(any(), any())).thenReturn(true)
+    whenever(defaultApiClient.testIamPermissions(any(), any(), any())).thenReturn(NEW_FULL_PERMISSIONS_SET.toList())
+    val defaultApiManager = DirectAccessCloudProjectManager(cloudProject, scope)
+    assertThat(defaultApiManager.isDefaultApiEnabled).isTrue()
+    whenever(defaultApiClient.testIamPermissions(any(), any(), any())).thenThrow(RuntimeException("API error"))
+    val defaultApiFallback = defaultApiManager.rawPermissionFlow.refresh()
+    assertThat(defaultApiFallback).isInstanceOf(DirectAccessPermissionStatus.Unknown::class.java)
+    assertThat(defaultApiFallback.missingPermissions).isEqualTo(NEW_FULL_PERMISSIONS_SET)
+
+    StudioFlags.DIRECT_ACCESS_MIGRATE_TO_DDP.overrideForTest(true, projectRule.disposable)
+    val ddpClient = mock<CloudClient>()
+    whenever(mockClientService.client).thenReturn(ddpClient)
+    whenever(ddpClient.testIamPermissions(any(), any(), any())).thenThrow(RuntimeException("API error"))
+    val ddpManager = DirectAccessCloudProjectManager(cloudProject, scope)
+    assertThat(ddpManager.isDefaultApiEnabled).isTrue()
+    val ddpFallback = ddpManager.rawPermissionFlow.value
+    assertThat(ddpFallback).isInstanceOf(DirectAccessPermissionStatus.Unknown::class.java)
+    assertThat(ddpFallback.missingPermissions).isEqualTo(DDP_FULL_PERMISSIONS_SET)
+  }
+
+  @Test
+  fun testPermissionFlowChecksCatalogPermissionByMigrateToDdpFlag(): Unit = runBlockingWithTimeout {
+    val mockClientService = mock<CloudClientService>()
     val mockClient = mock<CloudClient>()
+    var grantedPermissions = emptySet<String>()
     whenever(mockClientService.client).thenReturn(mockClient)
-    whenever(mockClient.testIamPermissions(any(), any(), any())).thenThrow(RuntimeException("API error"))
+    whenever(mockClient.isDeviceStreamingServiceEnabled(any(), any())).thenReturn(true)
+    whenever(mockClient.testIamPermissions(any(), any(), any())).thenAnswer { invocation ->
+      invocation.getArgument<Collection<String>>(1).filter { it in grantedPermissions }
+    }
     ApplicationManager.getApplication().replaceService(CloudClientService::class.java, mockClientService, projectRule.disposable)
 
-    val cloudProject = CloudProjectEntry("user", "project")
-    val manager = DirectAccessCloudProjectManager(cloudProject, scope)
+    StudioFlags.DIRECT_ACCESS_MIGRATE_TO_DDP.overrideForTest(false, projectRule.disposable)
+    grantedPermissions = NEW_FULL_PERMISSIONS_SET
+    val ftlManager = DirectAccessCloudProjectManager(CloudProjectEntry("user", "project"), scope)
+    assertThat(ftlManager.isDefaultApiEnabled).isTrue()
+    assertThat(ftlManager.permissionFlow.value).isInstanceOf(DirectAccessPermissionStatus.Full::class.java)
+    verify(mockClient, atLeastOnce()).testIamPermissions("project", NEW_FULL_PERMISSIONS_SET, true)
+    verify(mockClient, never()).testIamPermissions(eq("project"), any(), eq(false))
+    verify(mockClient, never()).testIamPermissions(eq("project"), eq(DDP_FULL_PERMISSIONS_SET), any())
+    verify(mockClient, never()).testIamPermissions(eq("project"), eq(FULL_PERMISSIONS_SET), any())
 
-    val rawPermission = manager.rawPermissionFlow.value
-    assertThat(rawPermission).isInstanceOf(DirectAccessPermissionStatus.Unknown::class.java)
-    if (StudioFlags.DIRECT_ACCESS_MIGRATE_TO_DDP.get() || manager.isDefaultApiEnabled) {
-      assertThat(rawPermission.missingPermissions).isEqualTo(NEW_FULL_PERMISSIONS_SET)
-    } else {
-      assertThat(rawPermission.missingPermissions).isEqualTo(FULL_PERMISSIONS_SET)
-    }
+    clearInvocations(mockClient)
+    grantedPermissions = DDP_FULL_PERMISSIONS_SET
+    val fallbackManager = DirectAccessCloudProjectManager(CloudProjectEntry("user", "project"), scope)
+    assertThat(fallbackManager.isDefaultApiEnabled).isFalse()
+    assertThat(fallbackManager.permissionFlow.value).isInstanceOf(DirectAccessPermissionStatus.None::class.java)
+    assertThat(fallbackManager.permissionFlow.value.missingPermissions).isEqualTo(ADMIN_PERMISSIONS_SET)
+    verify(mockClient, times(1)).testIamPermissions(eq("project"), eq(NEW_FULL_PERMISSIONS_SET), any())
+    verify(mockClient, times(1)).testIamPermissions(eq("project"), eq(FULL_PERMISSIONS_SET), any())
+    verify(mockClient, never()).testIamPermissions(eq("project"), eq(DDP_FULL_PERMISSIONS_SET), any())
+
+    clearInvocations(mockClient)
+    StudioFlags.DIRECT_ACCESS_MIGRATE_TO_DDP.overrideForTest(true, projectRule.disposable)
+    grantedPermissions = DDP_FULL_PERMISSIONS_SET
+    val ddpManager = DirectAccessCloudProjectManager(CloudProjectEntry("user", "project"), scope)
+    assertThat(ddpManager.isDefaultApiEnabled).isTrue()
+    assertThat(ddpManager.permissionFlow.value).isInstanceOf(DirectAccessPermissionStatus.Full::class.java)
+    verify(mockClient, times(1)).testIamPermissions(eq("project"), eq(DDP_FULL_PERMISSIONS_SET), any())
+    verify(mockClient, never()).testIamPermissions(eq("project"), eq(NEW_FULL_PERMISSIONS_SET), any())
+    verify(mockClient, never()).testIamPermissions(eq("project"), eq(FULL_PERMISSIONS_SET), any())
+
+    clearInvocations(mockClient)
+    grantedPermissions = NEW_FULL_PERMISSIONS_SET
+    val ddpMissingCatalogManager = DirectAccessCloudProjectManager(CloudProjectEntry("user", "project"), scope)
+    assertThat(ddpMissingCatalogManager.isDefaultApiEnabled).isTrue()
+    assertThat(ddpMissingCatalogManager.permissionFlow.value).isInstanceOf(DirectAccessPermissionStatus.Unknown::class.java)
+    assertThat(ddpMissingCatalogManager.permissionFlow.value.missingPermissions).containsExactly(DEVICE_RUN_DEVICES_LIST)
+    verify(mockClient, times(1)).testIamPermissions(eq("project"), eq(DDP_FULL_PERMISSIONS_SET), any())
+    verify(mockClient, never()).testIamPermissions(eq("project"), eq(FULL_PERMISSIONS_SET), any())
   }
 
   @Test

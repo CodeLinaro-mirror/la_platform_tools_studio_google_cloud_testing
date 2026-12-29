@@ -15,6 +15,7 @@
  */
 package com.google.gct.directaccess
 
+import com.android.tools.idea.flags.StudioFlags
 import com.google.common.annotations.VisibleForTesting
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.thisLogger
@@ -35,11 +36,19 @@ const val NEW_DEVICE_SESSION_UPDATE = "devicestreaming.googleapis.com/deviceSess
 const val NEW_DEVICE_SESSION_USE = "devicestreaming.googleapis.com/deviceSessions.use"
 const val NEW_DEVICE_SESSION_GET = "devicestreaming.googleapis.com/deviceSessions.get"
 const val NEW_DEVICE_SESSION_LIST = "devicestreaming.googleapis.com/deviceSessions.list"
+const val DEVICE_RUN_DEVICES_LIST = "devicerun.devices.list"
 
-val NEW_VIEWER_PERMISSIONS_SET = setOf(ENV_CATALOG_GET, NEW_DEVICE_SESSION_GET, NEW_DEVICE_SESSION_LIST)
-val NEW_ADMIN_PERMISSIONS_SET =
-  NEW_VIEWER_PERMISSIONS_SET +
-    setOf(NEW_DEVICE_SESSION_CREATE, NEW_DEVICE_SESSION_UPDATE, NEW_DEVICE_SESSION_CANCEL, NEW_DEVICE_SESSION_USE)
+private val NEW_VIEWER_SESSION_PERMISSIONS = setOf(NEW_DEVICE_SESSION_GET, NEW_DEVICE_SESSION_LIST)
+private val NEW_ADMIN_ONLY_SESSION_PERMISSIONS =
+  setOf(NEW_DEVICE_SESSION_CREATE, NEW_DEVICE_SESSION_UPDATE, NEW_DEVICE_SESSION_CANCEL, NEW_DEVICE_SESSION_USE)
+
+@VisibleForTesting internal val NEW_VIEWER_PERMISSIONS_SET = setOf(ENV_CATALOG_GET) + NEW_VIEWER_SESSION_PERMISSIONS
+@VisibleForTesting internal val NEW_ADMIN_PERMISSIONS_SET = NEW_VIEWER_PERMISSIONS_SET + NEW_ADMIN_ONLY_SESSION_PERMISSIONS
+@VisibleForTesting internal val NEW_FULL_PERMISSIONS_SET = setOf(SERVICES_USE) + NEW_ADMIN_PERMISSIONS_SET
+
+@VisibleForTesting internal val DDP_VIEWER_PERMISSIONS_SET = setOf(DEVICE_RUN_DEVICES_LIST) + NEW_VIEWER_SESSION_PERMISSIONS
+@VisibleForTesting internal val DDP_ADMIN_PERMISSIONS_SET = DDP_VIEWER_PERMISSIONS_SET + NEW_ADMIN_ONLY_SESSION_PERMISSIONS
+@VisibleForTesting internal val DDP_FULL_PERMISSIONS_SET = setOf(SERVICES_USE) + DDP_ADMIN_PERMISSIONS_SET
 
 val VIEWER_PERMISSIONS_SET = setOf(ENV_CATALOG_GET, DEVICE_SESSION_GET, DEVICE_SESSION_LIST)
 
@@ -47,12 +56,26 @@ val ADMIN_PERMISSIONS_SET =
   VIEWER_PERMISSIONS_SET + setOf(DEVICE_SESSION_CREATE, DEVICE_SESSION_UPDATE, DEVICE_SESSION_CANCEL, DEVICE_SESSION_USE)
 
 val FULL_PERMISSIONS_SET = setOf(SERVICES_USE) + ADMIN_PERMISSIONS_SET
-val NEW_FULL_PERMISSIONS_SET = setOf(SERVICES_USE) + NEW_ADMIN_PERMISSIONS_SET
+
+private enum class PermissionSet(val viewer: Set<String>, val admin: Set<String>, val full: Set<String>) {
+  LEGACY(VIEWER_PERMISSIONS_SET, ADMIN_PERMISSIONS_SET, FULL_PERMISSIONS_SET),
+  DEVICE_STREAMING_FTL_CATALOG(NEW_VIEWER_PERMISSIONS_SET, NEW_ADMIN_PERMISSIONS_SET, NEW_FULL_PERMISSIONS_SET),
+  DDP(DDP_VIEWER_PERMISSIONS_SET, DDP_ADMIN_PERMISSIONS_SET, DDP_FULL_PERMISSIONS_SET),
+}
+
+private fun permissionSetFor(isDefaultApiEnabled: Boolean): PermissionSet =
+  when {
+    !isDefaultApiEnabled -> PermissionSet.LEGACY
+    StudioFlags.DIRECT_ACCESS_MIGRATE_TO_DDP.get() -> PermissionSet.DDP
+    else -> PermissionSet.DEVICE_STREAMING_FTL_CATALOG
+  }
+
+internal fun fullPermissionsSet(isDefaultApiEnabled: Boolean): Set<String> = permissionSetFor(isDefaultApiEnabled).full
 
 /**
  * Permission of the user for accessing Direct Access.
  *
- * @param Set<String> - Permissions missing from [FULL_PERMISSIONS_SET].
+ * @param missingPermissions Permissions missing from the active [fullPermissionsSet].
  */
 sealed class DirectAccessPermissionStatus(val missingPermissions: Set<String>) {
 
@@ -106,74 +129,54 @@ sealed class DirectAccessPermissionStatus(val missingPermissions: Set<String>) {
 
   companion object {
     @VisibleForTesting
-    internal fun parseFrom(permissions: Set<String>, isDefaultApiEnabled: Boolean = false): DirectAccessPermissionStatus {
-      if (isDefaultApiEnabled) {
-        // None of the permissions requested exist on the user's IAM role
-        if (permissions.isEmpty()) return None(NEW_FULL_PERMISSIONS_SET)
+    internal fun parseFrom(permissions: Set<String>, isDefaultApiEnabled: Boolean = false): DirectAccessPermissionStatus =
+      parseFrom(permissions, permissionSetFor(isDefaultApiEnabled))
 
-        val missingPermissions = NEW_FULL_PERMISSIONS_SET - permissions
-        return if (missingPermissions.isEmpty()) {
-          // All the required permissions exist for the user.
-          Full()
-        } else if (missingPermissions.contains(SERVICES_USE)) {
-          MissingServiceUse(missingPermissions)
-        } else if (missingPermissions.containsAll(NEW_ADMIN_PERMISSIONS_SET)) {
-          None(missingPermissions)
-        } else if (permissions.containsAll(NEW_VIEWER_PERMISSIONS_SET)) {
-          // User has viewer permissions
-          Viewer(missingPermissions)
-        } else {
-          // Possibly a custom role with a mix of permissions from VIEWER and ADMIN.
-          Unknown(missingPermissions)
-        }
+    private fun parseFrom(permissions: Set<String>, required: PermissionSet): DirectAccessPermissionStatus {
+      val missingPermissions = required.full - permissions
+      // None of the permissions requested exist on the user's IAM role
+      if (missingPermissions == required.full) return None(required.full)
+
+      return if (missingPermissions.isEmpty()) {
+        // All the required permissions exist for the user.
+        Full()
+      } else if (missingPermissions.contains(SERVICES_USE)) {
+        MissingServiceUse(missingPermissions)
+      } else if (missingPermissions.containsAll(required.admin)) {
+        None(missingPermissions)
+      } else if (permissions.containsAll(required.viewer)) {
+        // User has viewer permissions
+        Viewer(missingPermissions)
       } else {
-        // None of the permissions requested exist on the user's IAM role
-        if (permissions.isEmpty()) return None(FULL_PERMISSIONS_SET)
-
-        val missingPermissions = FULL_PERMISSIONS_SET - permissions
-        return if (missingPermissions.isEmpty()) {
-          // All the required permissions exist for the user.
-          Full()
-        } else if (missingPermissions.contains(SERVICES_USE)) {
-          MissingServiceUse(missingPermissions)
-        } else if (missingPermissions.containsAll(ADMIN_PERMISSIONS_SET)) {
-          None(missingPermissions)
-        } else if (permissions.containsAll(VIEWER_PERMISSIONS_SET)) {
-          // User has viewer permissions
-          Viewer(missingPermissions)
-        } else {
-          // Possibly a custom role with a mix of permissions from VIEWER and ADMIN.
-          Unknown(missingPermissions)
-        }
+        // Possibly a custom role with a mix of permissions from VIEWER and ADMIN.
+        Unknown(missingPermissions)
       }
     }
 
     private fun getTestIamPermissionsResponse(
       cloudProject: CloudProjectEntry,
       applyUserProject: Boolean,
-      isDefaultApiEnabled: Boolean,
+      fullPermissions: Set<String>,
     ): List<String> {
-      val fullPermissionsSet = if (isDefaultApiEnabled) NEW_FULL_PERMISSIONS_SET else FULL_PERMISSIONS_SET
-      return checkPermissions(fullPermissionsSet, cloudProject, applyUserProject) ?: throw IOException("Got null response")
+      return checkPermissions(fullPermissions, cloudProject, applyUserProject) ?: throw IOException("Got null response")
     }
 
     fun checkDirectAccessPermission(cloudProject: CloudProjectEntry, isDefaultApiEnabled: Boolean): DirectAccessPermissionStatus {
+      val required = permissionSetFor(isDefaultApiEnabled)
       val permissions =
         try {
-          getTestIamPermissionsResponse(cloudProject, true, isDefaultApiEnabled)
+          getTestIamPermissionsResponse(cloudProject, true, required.full)
         } catch (e: IOException) {
           thisLogger().warn("Cloud Resource Manager API may not be enabled.", e)
           null
         }
           ?: try {
-            getTestIamPermissionsResponse(cloudProject, false, isDefaultApiEnabled)
+            getTestIamPermissionsResponse(cloudProject, false, required.full)
           } catch (e: IOException) {
             thisLogger().warn("Could not fetch permissions for user ${cloudProject.user} for project ${cloudProject.name}: ${e.message}")
-            val fullPermissions = if (isDefaultApiEnabled) NEW_FULL_PERMISSIONS_SET else FULL_PERMISSIONS_SET
-            return None(fullPermissions)
+            return None(required.full)
           }
-      // response.permission is null if the user does not have any permissions
-      return parseFrom(permissions.toSet(), isDefaultApiEnabled)
+      return parseFrom(permissions.toSet(), required)
     }
   }
 }

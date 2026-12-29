@@ -159,13 +159,7 @@ class DirectAccessCloudProjectManager(val cloudProject: CloudProjectEntry, priva
       try {
         checkDirectAccessPermission(cloudProject, isDefaultApiEnabled)
       } catch (_: Exception) {
-        val fullPermissions =
-          if (isDefaultApiEnabled) {
-            NEW_FULL_PERMISSIONS_SET
-          } else {
-            FULL_PERMISSIONS_SET
-          }
-        DirectAccessPermissionStatus.Unknown(fullPermissions)
+        DirectAccessPermissionStatus.Unknown(fullPermissionsSet(isDefaultApiEnabled))
       }
     }
 

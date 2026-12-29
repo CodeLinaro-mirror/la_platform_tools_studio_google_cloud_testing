@@ -18,6 +18,8 @@ package com.google.gct.directaccess.ui
 import com.android.flags.junit.FlagRule
 import com.android.tools.adtui.swing.HeadlessDialogRule
 import com.android.tools.idea.flags.StudioFlags
+import com.android.tools.idea.testing.disposable
+import com.android.tools.idea.testing.flags.overrideForTest
 import com.google.common.truth.Truth.assertThat
 import com.google.gct.directaccess.DirectAccessPermissionStatus
 import com.google.gct.directaccess.FULL_PERMISSIONS_SET
@@ -129,11 +131,14 @@ class SelectProjectDialogTest {
 
   @Test
   fun testGetStatusCodeErrorMessage_none_isDefaultApiEnabledTrue() {
-    val permission = DirectAccessPermissionStatus.parseFrom(setOf(), isDefaultApiEnabled = true)
     val exception =
       Status.PERMISSION_DENIED.withDescription("Grant the caller the roles/serviceusage.serviceUsageConsumer role").asRuntimeException()
-    val message = dialog.getStatusCodeErrorMessage("test-project", permission, exception, isDefaultApiEnabled = true)
-    assertThat(message).isEqualTo("You do not have access to Device Streaming in project test-project.")
+    for (isDdpMigrationEnabled in listOf(false, true)) {
+      StudioFlags.DIRECT_ACCESS_MIGRATE_TO_DDP.overrideForTest(isDdpMigrationEnabled, projectRule.disposable)
+      val permission = DirectAccessPermissionStatus.parseFrom(setOf(), isDefaultApiEnabled = true)
+      val message = dialog.getStatusCodeErrorMessage("test-project", permission, exception, isDefaultApiEnabled = true)
+      assertThat(message).isEqualTo("You do not have access to Device Streaming in project test-project.")
+    }
   }
 
   @Test

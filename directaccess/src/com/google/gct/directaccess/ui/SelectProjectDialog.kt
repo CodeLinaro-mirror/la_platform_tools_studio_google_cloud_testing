@@ -28,8 +28,7 @@ import com.google.gct.directaccess.DirectAccessCloudProjectManager
 import com.google.gct.directaccess.DirectAccessPermissionStatus
 import com.google.gct.directaccess.DirectAccessPersistentStateComponent
 import com.google.gct.directaccess.DirectAccessService
-import com.google.gct.directaccess.FULL_PERMISSIONS_SET
-import com.google.gct.directaccess.NEW_FULL_PERMISSIONS_SET
+import com.google.gct.directaccess.fullPermissionsSet
 import com.google.gct.directaccess.provisioner.DirectAccessDeviceHandle
 import com.google.gct.login2.GoogleLoginService
 import com.google.gct.login2.LoginFeature
@@ -373,7 +372,7 @@ class SelectProjectDialog(private val project: Project) : DialogWrapper(false) {
         if (isDefaultApiEnabled) "Device Streaming API has not been used in project $cloudProject before or it is disabled."
         else "Cloud Testing API has not been used in project $cloudProject before or it is disabled."
       val serviceUsageMissing = "Grant the caller the roles/serviceusage.serviceUsageConsumer role"
-      val fullPermissions = if (isDefaultApiEnabled) NEW_FULL_PERMISSIONS_SET else FULL_PERMISSIONS_SET
+      val fullPermissions = fullPermissionsSet(isDefaultApiEnabled)
       when {
         permission == DirectAccessPermissionStatus.ApiNotEnabled || description?.contains(apiDisabledString, true) == true ->
           "${if (isDefaultApiEnabled) "Device Streaming API" else "Cloud Testing API"} is not enabled in your project $cloudProject. Enable it by visiting Google Cloud console."
